@@ -11,90 +11,115 @@ interface TestResult {
 }
 
 export default function TestConexionPage() {
-  const { user, profile, loading: authLoading } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const [results, setResults] = useState<TestResult[]>([]);
   const [running, setRunning] = useState(false);
 
   const runTests = async () => {
     setRunning(true);
     setResults([]);
-
     const tests: TestResult[] = [];
 
-    // 1. Conexión básica — leer rutas (tabla pública, sin auth)
+    // 1. Rutas
     try {
-      const { data, error } = await supabase.from("routes").select("id, code, name").limit(3);
+      const { data, error } = await supabase
+        .from("routes")
+        .select("route_number, name")
+        .limit(4);
       if (error) throw error;
       tests.push({
-        name: "Conexión a Supabase",
+        name: "Tabla routes",
         status: "ok",
-        detail: `OK — ${data?.length ?? 0} rutas encontradas: ${data?.map((r) => r.code).join(", ")}`,
+        detail: `${data?.length ?? 0} rutas: ${data?.map((r) => r.route_number).join(", ")}`,
       });
     } catch (e) {
-      tests.push({ name: "Conexión a Supabase", status: "error", detail: String(e) });
+      tests.push({ name: "Tabla routes", status: "error", detail: String(e) });
     }
     setResults([...tests]);
 
-    // 2. Sesión activa
+    // 2. GPS positions
+    try {
+      const { data, error } = await supabase
+        .from("gps_positions")
+        .select("unit_id, lat, lng, speed_kmh, recorded_at")
+        .order("recorded_at", { ascending: false })
+        .limit(3);
+      if (error) throw error;
+      tests.push({
+        name: "Tabla gps_positions",
+        status: "ok",
+        detail: `${data?.length ?? 0} pings recientes`,
+      });
+    } catch (e) {
+      tests.push({ name: "Tabla gps_positions", status: "error", detail: String(e) });
+    }
+    setResults([...tests]);
+
+    // 3. Trips activos
+    try {
+      const { data, error } = await supabase
+        .from("trips")
+        .select("id, status")
+        .eq("status", "active");
+      if (error) throw error;
+      tests.push({
+        name: "Trips activos",
+        status: "ok",
+        detail: `${data?.length ?? 0} viajes en curso`,
+      });
+    } catch (e) {
+      tests.push({ name: "Trips activos", status: "error", detail: String(e) });
+    }
+    setResults([...tests]);
+
+    // 4. Stops via route_stops
+    try {
+      const { data, error } = await supabase
+        .from("route_stops")
+        .select("sequence, stops(name)")
+        .limit(3);
+      if (error) throw error;
+      tests.push({
+        name: "Paradas (route_stops + stops)",
+        status: "ok",
+        detail: `${data?.length ?? 0} registros`,
+      });
+    } catch (e) {
+      tests.push({ name: "Paradas (route_stops + stops)", status: "error", detail: String(e) });
+    }
+    setResults([...tests]);
+
+    // 5. Auth
     try {
       const { data: { session }, error } = await supabase.auth.getSession();
       if (error) throw error;
       tests.push({
-        name: "Sesión de Auth",
+        name: "Auth session",
         status: "ok",
         detail: session ? `Sesión activa — ${session.user.email}` : "Sin sesión (normal si no estás logueado)",
       });
     } catch (e) {
-      tests.push({ name: "Sesión de Auth", status: "error", detail: String(e) });
+      tests.push({ name: "Auth session", status: "error", detail: String(e) });
     }
     setResults([...tests]);
 
-    // 3. Leer tabla pública (paradas)
+    // 6. Realtime
     try {
-      const { data, error } = await supabase.from("stops").select("id, name").limit(3);
-      if (error) throw error;
-      tests.push({
-        name: "Leer tabla stops",
-        status: "ok",
-        detail: `OK — ${data?.length ?? 0} paradas`,
-      });
-    } catch (e) {
-      tests.push({ name: "Leer tabla stops", status: "error", detail: String(e) });
-    }
-    setResults([...tests]);
-
-    // 4. Leer vista latest_vehicle_locations
-    try {
-      const { data, error } = await supabase.from("latest_vehicle_locations").select("unit_code, route_code, lat, lng").limit(3);
-      if (error) throw error;
-      tests.push({
-        name: "Vista latest_vehicle_locations",
-        status: "ok",
-        detail: `OK — ${data?.length ?? 0} vehículos en vivo`,
-      });
-    } catch (e) {
-      tests.push({ name: "Vista latest_vehicle_locations", status: "error", detail: String(e) });
-    }
-    setResults([...tests]);
-
-    // 5. Auth — perfil del usuario (solo si hay sesión)
-    if (user) {
-      try {
-        const { data, error } = await supabase.from("profiles").select("role, full_name").eq("id", user.id).single();
-        if (error) throw error;
-        tests.push({
-          name: "Perfil autenticado",
-          status: "ok",
-          detail: `${data?.full_name} — rol: ${data?.role}`,
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error("timeout")), 4000);
+        const ch = supabase.channel("test-realtime").subscribe((status) => {
+          if (status === "SUBSCRIBED") {
+            clearTimeout(timeout);
+            supabase.removeChannel(ch);
+            resolve();
+          }
         });
-      } catch (e) {
-        tests.push({ name: "Perfil autenticado", status: "error", detail: String(e) });
-      }
-      setResults([...tests]);
-    } else {
-      tests.push({ name: "Perfil autenticado", status: "pending", detail: "No hay sesión activa — inicia sesión para testear esto" });
-      setResults([...tests]);
+      });
+      tests.push({ name: "Realtime WebSocket", status: "ok", detail: "Conexión establecida" });
+    } catch {
+      tests.push({ name: "Realtime WebSocket", status: "error", detail: "No se pudo conectar" });
     }
+    setResults([...tests]);
 
     setRunning(false);
   };
@@ -115,24 +140,19 @@ export default function TestConexionPage() {
     <div className="min-h-full bg-[#f9f9fc] p-6">
       <div className="max-w-lg mx-auto">
         <h1 className="text-2xl font-bold text-[#1a1c1e] mb-1">Test de Conexión</h1>
-        <p className="text-[#4d4356] text-sm mb-6">Verifica que Supabase está funcionando correctamente</p>
+        <p className="text-[#4d4356] text-sm mb-6">Verifica el schema real de Supabase</p>
 
-        {/* Estado auth */}
         <div className="bg-white border border-[#cfc2d9] rounded-xl p-4 mb-6">
-          <p className="text-xs font-semibold text-[#4d4356] uppercase tracking-wider mb-2">Estado Auth</p>
+          <p className="text-xs font-semibold text-[#4d4356] uppercase tracking-wider mb-2">Auth</p>
           {authLoading ? (
-            <p className="text-sm text-[#7e7388]">Cargando sesión...</p>
+            <p className="text-sm text-[#7e7388]">Cargando...</p>
           ) : user ? (
-            <div>
-              <p className="text-sm font-semibold text-[#1a1c1e]">{user.email}</p>
-              <p className="text-xs text-[#7e7388]">Rol: {profile?.role ?? "cargando..."} · ID: {user.id.slice(0, 8)}...</p>
-            </div>
+            <p className="text-sm font-semibold text-[#1a1c1e]">{user.email}</p>
           ) : (
-            <p className="text-sm text-[#7e7388]">Sin sesión activa</p>
+            <p className="text-sm text-[#7e7388]">Sin sesión</p>
           )}
         </div>
 
-        {/* Resultados */}
         <div className="space-y-3 mb-6">
           {results.map((r, i) => (
             <div key={i} className="bg-white border border-[#cfc2d9] rounded-xl p-4">
@@ -148,7 +168,7 @@ export default function TestConexionPage() {
               <p className="text-xs text-[#4d4356] mt-1">{r.detail}</p>
             </div>
           ))}
-          {running && results.length < 5 && (
+          {running && results.length < 6 && (
             <div className="bg-white border border-[#cfc2d9] rounded-xl p-4 animate-pulse">
               <div className="h-4 bg-[#eeeef0] rounded w-1/2" />
             </div>
@@ -161,22 +181,12 @@ export default function TestConexionPage() {
           className="w-full py-4 rounded-xl font-bold text-white transition-all active:scale-95 disabled:opacity-60"
           style={{ background: "#6e00c7" }}
         >
-          {running ? "Ejecutando tests..." : "Ejecutar tests de nuevo"}
+          {running ? "Ejecutando..." : "Volver a ejecutar"}
         </button>
 
-        <div className="mt-6 flex gap-3">
-          <a
-            href="/login"
-            className="flex-1 py-3 rounded-xl font-semibold text-center text-sm text-[#6e00c7] border border-[#6e00c7] hover:bg-[#f3eeff] transition-colors"
-          >
-            Ir a Login
-          </a>
-          <a
-            href="/registro"
-            className="flex-1 py-3 rounded-xl font-semibold text-center text-sm text-[#6e00c7] border border-[#6e00c7] hover:bg-[#f3eeff] transition-colors"
-          >
-            Ir a Registro
-          </a>
+        <div className="mt-4 flex gap-3">
+          <a href="/login" className="flex-1 py-3 rounded-xl font-semibold text-center text-sm text-[#6e00c7] border border-[#6e00c7] hover:bg-[#f3eeff] transition-colors">Login</a>
+          <a href="/pasajero" className="flex-1 py-3 rounded-xl font-semibold text-center text-sm text-[#6e00c7] border border-[#6e00c7] hover:bg-[#f3eeff] transition-colors">App</a>
         </div>
       </div>
     </div>

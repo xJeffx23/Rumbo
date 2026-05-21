@@ -3,24 +3,32 @@
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase/client";
 import type { Bus } from "@/lib/types";
-import type { LatestVehicleLocation } from "@/lib/supabase/types";
 
-function rowToBus(row: LatestVehicleLocation): Bus | null {
-  // Descartamos filas sin datos mínimos necesarios
-  if (!row.unit_id || row.lat == null || row.lng == null) return null;
+type GpsRow = {
+  unit_id: string | null;
+  lat: number;
+  lng: number;
+  speed_kmh: number;
+  heading: number;
+  recorded_at: string;
+  units: { unit_number: string } | null;
+  trips: { route_id: string | null; routes: { route_number: string; name: string; status: string } | null } | null;
+};
 
-  const lastUpdate = row.recorded_at ? new Date(row.recorded_at) : new Date();
+function rowToBus(row: GpsRow): Bus | null {
+  if (!row.unit_id) return null;
+  const lastUpdate = new Date(row.recorded_at);
   const staleMs = Date.now() - lastUpdate.getTime();
-  const status = staleMs > 30_000 ? "stale" : "on_time";
-
+  const routeStatus = row.trips?.routes?.status;
+  const status = staleMs > 30_000 ? "stale" : routeStatus === "delayed" ? "delayed" : "on_time";
   return {
     id: row.unit_id,
-    routeNumber: row.unit_code ?? row.route_code ?? "?",
-    routeName: row.route_name ?? "",
+    routeNumber: row.units?.unit_number ?? row.unit_id.slice(0, 6),
+    routeName: row.trips?.routes?.name ?? "",
     position: { lat: row.lat, lng: row.lng },
-    heading: row.heading ?? 0,
-    speed: row.speed ?? 0,
-    status,
+    heading: row.heading,
+    speed: row.speed_kmh,
+    status: status as Bus["status"],
     etaMinutes: Math.max(1, Math.round((1 - Math.min(staleMs / 300_000, 1)) * 15)),
     capacity: "medium",
     lastUpdate,
@@ -34,24 +42,43 @@ export function useVehicleLocations(routeId?: string) {
 
   useEffect(() => {
     async function fetchLatest() {
-      let q = supabase.from("latest_vehicle_locations").select("*");
-      if (routeId) q = q.eq("route_id", routeId);
+      // Trae los últimos 100 pings y deduplica por unit_id en cliente
+      let q = supabase
+        .from("gps_positions")
+        .select("unit_id, lat, lng, speed_kmh, heading, recorded_at, units(unit_number), trips(route_id, routes(route_number, name, status))")
+        .order("recorded_at", { ascending: false })
+        .limit(100);
+
+      if (routeId) {
+        // Filtra pings de viajes de esa ruta
+        q = q.eq("trips.route_id", routeId);
+      }
+
       const { data, error } = await q;
       if (error) { setError(error.message); setLoading(false); return; }
-      setVehicles((data ?? []).map(rowToBus).filter(Boolean) as Bus[]);
+
+      // Deduplicar: quedarse con el ping más reciente por unit_id
+      const seen = new Set<string>();
+      const latest: Bus[] = [];
+      for (const row of data ?? []) {
+        if (!row.unit_id || seen.has(row.unit_id)) continue;
+        seen.add(row.unit_id);
+        const bus = rowToBus(row as GpsRow);
+        if (bus) latest.push(bus);
+      }
+
+      setVehicles(latest);
       setLoading(false);
     }
 
     fetchLatest();
 
-    // Realtime: re-fetch la vista cuando llega un nuevo ping GPS
+    // Realtime: re-fetch cuando llega nuevo ping GPS
     const channel = supabase
-      .channel("vehicle-locations-realtime")
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "vehicle_locations" },
-        () => { fetchLatest(); }
-      )
+      .channel("gps-realtime")
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "gps_positions" }, () => {
+        fetchLatest();
+      })
       .subscribe();
 
     return () => { supabase.removeChannel(channel); };

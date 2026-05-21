@@ -26,7 +26,7 @@ const MapView = dynamic(() => import("@/components/MapView"), { ssr: false });
 
 export default function PasajeroPage() {
   const { routes, loading: loadingRoutes } = useRoutes();
-  const { user, profile } = useAuth();
+  const { user } = useAuth();
 
   const [selectedBus, setSelectedBus] = useState<Bus | null>(null);
   const [userPosition, setUserPosition] = useState<LatLng | null>(null);
@@ -77,7 +77,7 @@ export default function PasajeroPage() {
       r.destination.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  const displayName = profile?.full_name ?? user?.email?.split("@")[0] ?? "Pasajero";
+  const displayName = user?.user_metadata?.full_name ?? user?.email?.split("@")[0] ?? "Pasajero";
   const initials = displayName.slice(0, 2).toUpperCase();
 
   return (
@@ -204,7 +204,7 @@ export default function PasajeroPage() {
                 <div>
                   <p className="text-white font-semibold">{displayName}</p>
                   <p className="text-white/70 text-xs">
-                    {user ? profile?.role ?? "pasajero" : "Sin sesión"}
+                    {user ? "pasajero" : "Sin sesión"}
                   </p>
                 </div>
               </div>
